@@ -1,0 +1,2503 @@
+openapi: 3.0.3
+info:
+  title: Railway Booking System API
+  version: 0.1.0
+  description: |
+    REST API contract for the Railway Booking System (document API-08).
+    Sources: REQ-01…REQ-07 · ARCH-01…ARCH-07 · DB-01…DB-08 · API-01…API-07 (binding).
+    Conventions, authorization model and the error contract: see the companion markdown docs
+    (api-overview.md, error-handling.md). Paths are relative to the server base `/api/v1`.
+
+    MVP scope only. GATED endpoints excluded pending open questions (API-01 §11):
+    POST /operator/bookings (OQ-07), POST /operator/bookings/{bookingRef}/cancel (OQ-11),
+    GET /admin/audit-logs (API-OPEN-12), GET /admin/reports/reconciliation (OQ-24).
+    Phase-2/Future endpoints (password reset, PDF tickets, seat maps, exports) are not included.
+
+    Unresolved transport details for gateway callbacks (method, exact parameter names, result
+    enums) are tracked as AD-OPEN-7 / API-OPEN-1 and marked "verify M5" in descriptions.
+  contact:
+    name: API design docs
+    url: https://example.invalid/docs/05-api
+servers:
+  - url: /api/v1
+    description: Application base path (same origin as the Next.js frontend)
+tags:
+  - name: platform
+  - name: auth
+  - name: search
+  - name: bookings
+  - name: payments
+  - name: notifications
+  - name: operator
+  - name: master-data
+  - name: admin
+
+security:
+  - cookieAuth: []   # default: session cookie required; public operations override with `security: []`
+
+paths:
+  # ---------------------------------------------------------------- platform
+  /health:
+    get:
+      tags: [platform]
+      operationId: getHealth
+      summary: Liveness / readiness probe
+      description: "Auth: public. Reveals no configuration (NFR-REL-07)."
+      security: []
+      responses:
+        '200':
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  uptimeSeconds: { type: number }
+
+  /settings:
+    get:
+      tags: [platform]
+      operationId: getSettings
+      summary: Public business policy configuration
+      description: "Auth: public. Policy values only — never credentials (FR-PY-12). Values are assumptions pending OQ-09/09a/20."
+      security: []
+      responses:
+        '200':
+          description: Public settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/SettingsPublic' }
+
+  # ---------------------------------------------------------------- auth
+  /auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Passenger self-registration (FR-AU-01)
+      description: |
+        Auth: public. Creates a `passenger` account only — role is never accepted from the body
+        (staff accounts are Admin-created, FR-AU-02). No session cookie is set.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Account created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/UserPublic' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Establish session (FR-AU-03)
+      description: "Auth: public. Sets the httpOnly `sid` cookie (ADR-003). Identical error for wrong email vs password (no user enumeration)."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, description: "Login identifier — assumed email (OQ-18)" }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: "Session established (Set-Cookie: sid=…; HttpOnly; Secure; SameSite=Lax)"
+          headers:
+            Set-Cookie:
+              description: Session cookie
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/UserPublic' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Invalidate session server-side (AUTH-04)
+      description: "Auth: session. Idempotent — 204 even when already logged out."
+      responses:
+        '204': { description: "Session invalidated, cookie cleared" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      summary: Current identity and role (FR-PM-01)
+      description: "Auth: session. Roles: passenger, operator, admin. Never returns passwordHash."
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/UserPublic' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [auth]
+      operationId: updateMe
+      summary: Edit own profile (FR-PM-02)
+      description: "Auth: session. Roles: all (own record only). Email/password/role/status not editable here."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
+                profile:
+                  type: object
+                  properties:
+                    dateOfBirth: { type: string, format: date }
+                    gender: { type: string, enum: [male, female, other] }
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/UserPublic' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /auth/password:
+    post:
+      tags: [auth]
+      operationId: changePassword
+      summary: Change own password (FR-AU-07)
+      description: "Auth: session. Roles: all. Strict rate-limit class."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string, format: password }
+                newPassword: { type: string, minLength: 8, maxLength: 72 }
+      responses:
+        '204': { description: Password changed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  # ---------------------------------------------------------------- search / catalogue
+  /stations:
+    get:
+      tags: [search, master-data]
+      operationId: getStations
+      summary: Station list (public picker / staff management list) (FR-ST-05)
+      description: |
+        Auth: public. Public callers see `status: active` only; operator/admin may pass `status`
+        and see inactive entries (role-filtered, not role-erroring).
+      security: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 120 }, description: "Substring of code/name/city" }
+        - { name: status, in: query, schema: { type: string, enum: [active, inactive] }, description: "Staff only — ignored for public callers" }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+        - { name: sortBy, in: query, schema: { type: string, enum: [name, code, city], default: name } }
+      responses:
+        '200':
+          description: Stations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Station' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    post:
+      tags: [master-data]
+      operationId: createStation
+      summary: Create station (FR-ST-01)
+      description: "Auth: session. Roles: admin; operator only if OQ-03 delegates stations. No DELETE exists — deactivation instead (FR-ST-03)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name, city]
+              properties:
+                code: { type: string, minLength: 2, maxLength: 10, pattern: '^[A-Z0-9-]+$', description: "Unique (FR-ST-04)" }
+                name: { type: string, minLength: 1, maxLength: 120 }
+                city: { type: string, minLength: 1, maxLength: 80 }
+                address: { type: string, maxLength: 255 }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Station' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /stations/{stationId}:
+    parameters:
+      - { $ref: '#/components/parameters/stationId' }
+    get:
+      tags: [master-data]
+      operationId: getStation
+      summary: Station detail (FR-ST-01)
+      description: "Auth: session. Roles: operator (scoped), admin."
+      responses:
+        '200':
+          description: Station
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Station' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [master-data]
+      operationId: updateStation
+      summary: Edit / deactivate station (FR-ST-02)
+      description: "Auth: session. Roles: operator (scope/OQ-03), admin. `status: inactive` = deactivate; referenced stations are never hard-deleted (FR-ST-03)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                city: { type: string, minLength: 1, maxLength: 80 }
+                address: { type: string, maxLength: 255 }
+                status: { type: string, enum: [active, inactive] }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Station' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /search/schedules:
+    get:
+      tags: [search]
+      operationId: searchSchedules
+      summary: Route/date train search with fares and availability (FR-SE-01…07)
+      description: |
+        Auth: public (assumption, OQ-14). Two indexed reads (schedules I1 + inventories I4, DB-05 §4).
+        Availability may be ≤2 s stale (NFR-DC-10); booking re-validates live (FR-AV-06).
+      security: []
+      parameters:
+        - { name: origin, in: query, required: true, schema: { type: string, maxLength: 10 }, description: "Station code" }
+        - { name: destination, in: query, required: true, schema: { type: string, maxLength: 10 }, description: "Station code, ≠ origin" }
+        - { name: date, in: query, required: true, schema: { type: string, format: date, pattern: '^\d{4}-\d{2}-\d{2}$' }, description: "Within booking horizon → else DATE_OUT_OF_RANGE" }
+        - { name: class, in: query, schema: { type: string, description: "Optional class-code filter" } }
+        - { name: sortBy, in: query, schema: { type: string, enum: [departureTime, arrivalTime, duration, fare], default: departureTime } }
+        - { name: sortOrder, in: query, schema: { type: string, enum: [asc, desc], default: asc } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Search results (empty data array when no match — FR-SE-06)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/SearchResultItem' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /schedules/{scheduleId}/availability:
+    parameters:
+      - { $ref: '#/components/parameters/scheduleId' }
+    get:
+      tags: [search]
+      operationId: getAvailability
+      summary: Live per-class availability for one schedule + date (FR-AV-01)
+      description: "Auth: public. Counters from seat_inventories — never aggregated from bookings (ADR-011). Paused/archived schedules → 404 (FR-SC-04)."
+      security: []
+      parameters:
+        - { name: date, in: query, required: true, schema: { type: string, format: date, pattern: '^\d{4}-\d{2}-\d{2}$' } }
+      responses:
+        '200':
+          description: Availability
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/AvailabilityResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- bookings (ownership-scoped)
+  /bookings:
+    post:
+      tags: [bookings]
+      operationId: createBooking
+      summary: Create booking — atomic seat hold, pending payment (FR-BK-01…09)
+      description: |
+        Auth: session. Roles: passenger, operator, admin — for themselves only (on-behalf booking
+        is GATED on OQ-07). Hold-first ordering with conditional atomic guard (ARCH-05 §3.3,
+        DB-06 §3.1): guard failure → 409 INSUFFICIENT_AVAILABILITY, no booking written.
+        Optional `Idempotency-Key` header: same key within 24 h returns the original booking with 200.
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 64 }, description: "Client UUID — see API-OPEN-11" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateBookingRequest' }
+      responses:
+        '200':
+          description: Idempotent replay — original booking returned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Booking' }
+        '201':
+          description: Booking created (pending_payment) + seats held
+          headers:
+            Location: { schema: { type: string }, description: "/api/v1/bookings/{bookingRef}" }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Booking' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    get:
+      tags: [bookings]
+      operationId: listOwnBookings
+      summary: Own booking history (FR-BH-01/02)
+      description: "Auth: session. Roles: all — always scoped to the caller's own bookings (staff use /operator/… and /admin/…)."
+      parameters:
+        - { name: status, in: query, schema: { type: string, description: "Comma-list of booking status enum" } }
+        - { name: serviceDateFrom, in: query, schema: { type: string, format: date } }
+        - { name: serviceDateTo, in: query, schema: { type: string, format: date } }
+        - { name: createdFrom, in: query, schema: { type: string, format: date } }
+        - { name: createdTo, in: query, schema: { type: string, format: date } }
+        - { name: sortBy, in: query, schema: { type: string, enum: [createdAt], default: createdAt } }
+        - { name: sortOrder, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Own bookings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/BookingSummary' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /bookings/{bookingRef}:
+    parameters:
+      - { $ref: '#/components/parameters/bookingRef' }
+    get:
+      tags: [bookings]
+      operationId: getOwnBooking
+      summary: Own booking detail + ticket payload + refund summary (FR-BK-10, FR-TK-01…04, FR-RF-06)
+      description: |
+        Auth: session. Roles: all — owner only; another user's booking returns 404 (identical to
+        unknown, IDOR defence AC-AU-06). One document read produces the whole ticket (embedded
+        snapshot, DB-02 §6). `ticket.status` mirrors booking (CANCELLED ticket unusable, FR-TK-04).
+      responses:
+        '200':
+          description: Booking detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Booking' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /bookings/{bookingRef}/cancel:
+    parameters:
+      - { $ref: '#/components/parameters/bookingRef' }
+    post:
+      tags: [bookings]
+      operationId: cancelOwnBooking
+      summary: Cancel own booking — pending abandon or confirmed cancel per policy (FR-CN-01…06, FR-BK-07)
+      description: |
+        Auth: session. Roles: all — owner only. pending_payment → cancelled_no_refund (seats
+        released, no refund); confirmed → cancelled with policy snapshot + refund record requested
+        (FR-RF-01); after deadline → 409 CANCEL_WINDOW_CLOSED, no state change (FR-CN-05).
+        Booking transition and cancellation record are one atomic update (NFR-DC-05, DB-06 §3.5).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        '200':
+          description: Booking cancelled — returns updated booking incl. cancellation and refund blocks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Booking' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /bookings/{bookingRef}/payments:
+    parameters:
+      - { $ref: '#/components/parameters/bookingRef' }
+    post:
+      tags: [payments, bookings]
+      operationId: initiatePayment
+      summary: Initiate SSLCommerz payment → hosted checkout redirect (FR-PY-01/02)
+      description: |
+        Auth: session — booking owner only. One active attempt per booking (FR-BK-09): second
+        initiation → 409 PAYMENT_IN_FLIGHT carrying the existing paymentRef. Server creates the
+        attempt (paymentRef is sent as gateway tran_id — unique per attempt) and calls gateway
+        init; amount/currency computed server-side, never client-supplied. Hosted checkout only
+        (ADR-006) — no card data enters our origin. Gateway timeout → 502, no state change (NFR-REL-05).
+        Full detail: payment-apis.md §3.1.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, description: "Empty — all values server-derived" }
+      responses:
+        '201':
+          description: Attempt created, gateway session opened
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/PaymentInitResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/GatewayUnavailable' }
+        '503': { $ref: '#/components/responses/ServiceDisabled' }
+
+  /payments/{paymentRef}:
+    parameters:
+      - { name: paymentRef, in: path, required: true, schema: { type: string, maxLength: 64 } }
+    get:
+      tags: [payments]
+      operationId: getPaymentStatus
+      summary: Poll one payment attempt's status + booking mirror (FR-PY-06)
+      description: "Auth: session — owner via booking (404 otherwise). Never exposes gateway internals (valId/bankTranId) to passengers (NFR-SEC-14)."
+      responses:
+        '200':
+          description: Payment status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/PaymentStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- notifications
+  /notifications:
+    get:
+      tags: [notifications]
+      operationId: listNotifications
+      summary: In-app notification feed with unread count (FR-NT-01)
+      description: "Auth: session — caller's own notifications only."
+      parameters:
+        - { name: unreadOnly, in: query, schema: { type: boolean, default: false } }
+        - { name: type, in: query, schema: { type: string, enum: [booking_confirmed, payment_failed, payment_pending, booking_expired, booking_cancelled, refund_updated] } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Notification' }
+                  meta:
+                    allOf:
+                      - { $ref: '#/components/schemas/PageMeta' }
+                      - type: object
+                        properties:
+                          unreadCount: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /notifications/{notificationId}/read:
+    parameters:
+      - { name: notificationId, in: path, required: true, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' } }
+    post:
+      tags: [notifications]
+      operationId: markNotificationRead
+      summary: Mark one notification read (FR-NT-01)
+      description: "Auth: session — owner only (404 otherwise). Idempotent: already-read → 200 unchanged."
+      responses:
+        '200':
+          description: Updated notification
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Notification' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- gateway intake (untrusted)
+  /payments/callbacks/success:
+    get:
+      tags: [payments]
+      operationId: paymentSuccessCallbackGet
+      summary: Browser success redirect (success_url) → verify → confirm (FR-PY-04)
+      description: |
+        Auth: none. Untrusted: parameters are claims; server always calls validate(val_id) before
+        any state change (BR-A-06). Responds 302 to the frontend result route; `outcome` is a
+        display hint only — the page polls /payments/{paymentRef} for authoritative state.
+        Expected params (tran_id, val_id, amount, currency, status) verify at M5 (API-OPEN-1).
+        Duplicate-safe: conditional transitions make repeats no-ops (DB-06 §7.4). Rate-limit exempt.
+      security: []
+      parameters:
+        - { name: tran_id, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: val_id, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: amount, in: query, schema: { type: string, maxLength: 32 } }
+        - { name: currency, in: query, schema: { type: string, maxLength: 8 } }
+        - { name: status, in: query, schema: { type: string, maxLength: 32 }, description: "verify M5 (AD-OPEN-7)" }
+      responses:
+        '302':
+          description: Redirect to /payments/result?ref={bookingRef}&outcome=success
+          headers:
+            Location: { schema: { type: string } }
+        '200':
+          description: Non-browser caller — acknowledgement only (no state implied by this response)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean, example: true }
+        '404':
+          description: Unknown tran_id (logged; generic redirect for browsers)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      tags: [payments]
+      operationId: paymentSuccessCallbackPost
+      summary: Browser success redirect (POST variant) — same contract as GET
+      description: "Same as GET: both methods accepted (assumption — verify M5, API-OPEN-1). Form-encoded body."
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                tran_id: { type: string }
+                val_id: { type: string }
+                amount: { type: string }
+                currency: { type: string }
+                status: { type: string }
+      responses:
+        '302':
+          description: Redirect to frontend result route
+          headers:
+            Location: { schema: { type: string } }
+        '200':
+          description: Acknowledgement (non-browser)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean }
+
+  /payments/callbacks/fail:
+    get:
+      tags: [payments]
+      operationId: paymentFailCallbackGet
+      summary: Browser failure redirect (fail_url) → record failed attempt, booking stays pending (FR-PY-08)
+      description: "Auth: none. Untrusted. Books no confirmation; user may retry within the payment window. 302 to result route. verify M5 for params."
+      security: []
+      parameters:
+        - { name: tran_id, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: status, in: query, schema: { type: string, maxLength: 32 } }
+      responses:
+        '302':
+          description: Redirect to /payments/result?ref=…&outcome=fail
+          headers:
+            Location: { schema: { type: string } }
+        '200':
+          description: Acknowledgement (non-browser)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean }
+    post:
+      tags: [payments]
+      operationId: paymentFailCallbackPost
+      summary: Browser failure redirect (POST variant)
+      description: "Same contract as GET (verify M5, API-OPEN-1)."
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                tran_id: { type: string }
+                status: { type: string }
+      responses:
+        '302':
+          description: Redirect to frontend result route
+          headers:
+            Location: { schema: { type: string } }
+        '200':
+          description: Acknowledgement (non-browser)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean }
+
+  /payments/callbacks/cancel:
+    get:
+      tags: [payments]
+      operationId: paymentCancelCallbackGet
+      summary: Browser cancel redirect (cancel_url) → record cancelled attempt, booking stays pending (FR-PY-09)
+      description: "Auth: none. Message shown: seats still held until the deadline. 302 to result route."
+      security: []
+      parameters:
+        - { name: tran_id, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: status, in: query, schema: { type: string, maxLength: 32 } }
+      responses:
+        '302':
+          description: Redirect to /payments/result?ref=…&outcome=cancel
+          headers:
+            Location: { schema: { type: string } }
+        '200':
+          description: Acknowledgement (non-browser)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean }
+    post:
+      tags: [payments]
+      operationId: paymentCancelCallbackPost
+      summary: Browser cancel redirect (POST variant)
+      description: "Same contract as GET (verify M5, API-OPEN-1)."
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                tran_id: { type: string }
+                status: { type: string }
+      responses:
+        '302':
+          description: Redirect to frontend result route
+          headers:
+            Location: { schema: { type: string } }
+        '200':
+          description: Acknowledgement (non-browser)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean }
+
+  /payments/ipn:
+    post:
+      tags: [payments]
+      operationId: receiveIpn
+      summary: SSLCommerz IPN — server-to-server authoritative trigger (FR-PY-03)
+      description: |
+        Auth: none; verified by re-validating with the gateway — payload fields are never trusted
+        (FR-PY-04). Always responds 200 quickly; validation + idempotent confirmation run inside
+        the handler (official library guidance: validate inside the IPN controller). Duplicate IPN
+        is a no-op for state (ipn.count increments). Rate-limit exempt; strict body-size limit.
+        Content type and parameter names verify at M5 (API-OPEN-1).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                tran_id: { type: string, maxLength: 64 }
+                val_id: { type: string, maxLength: 64 }
+                amount: { type: string, maxLength: 32 }
+                currency: { type: string, maxLength: 8 }
+                status: { type: string, maxLength: 32, description: "verify M5 (AD-OPEN-7)" }
+      responses:
+        '200':
+          description: Received (acknowledgement only — outcome is asynchronous)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: boolean, example: true }
+        '400':
+          description: Unusable payload (missing identifiers) — logged, still non-fatal to the gateway
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+
+  # ---------------------------------------------------------------- operator (scoped per OQ-02)
+  /operator/dashboard:
+    get:
+      tags: [operator]
+      operationId: getOperatorDashboard
+      summary: Operational dashboard — upcoming departures and occupancy (UC-O07, OP-05/06)
+      description: "Auth: session. Roles: operator. Scope filter applied in service layer per OQ-02 (out-of-scope data never returned)."
+      parameters:
+        - { name: date, in: query, schema: { type: string, format: date, description: "Default today (Asia/Dhaka)" } }
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+      responses:
+        '200':
+          description: Operator dashboard
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/OperatorDashboard' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /operator/bookings:
+    get:
+      tags: [operator]
+      operationId: listOperatorBookings
+      summary: Bookings within operator scope (FR-BH-04)
+      description: "Auth: session. Roles: operator. Out-of-scope access is impossible by construction (mandatory scope filter — AC-AU-06)."
+      parameters:
+        - { name: status, in: query, schema: { type: string, description: "Comma-list of booking status enum" } }
+        - { name: serviceDateFrom, in: query, schema: { type: string, format: date } }
+        - { name: serviceDateTo, in: query, schema: { type: string, format: date } }
+        - { name: createdFrom, in: query, schema: { type: string, format: date } }
+        - { name: createdTo, in: query, schema: { type: string, format: date } }
+        - { name: scheduleId, in: query, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' } }
+        - { name: q, in: query, schema: { type: string, minLength: 3, maxLength: 120 }, description: "bookingRef / traveller name / contact phone" }
+        - { name: sortBy, in: query, schema: { type: string, enum: [createdAt], default: createdAt } }
+        - { name: sortOrder, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Scoped bookings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/BookingSummary' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /operator/bookings/{bookingRef}:
+    parameters:
+      - { $ref: '#/components/parameters/bookingRef' }
+    get:
+      tags: [operator]
+      operationId: getOperatorBooking
+      summary: Scoped booking detail (FR-BH-04, FR-PI-06)
+      description: "Auth: session. Roles: operator. In-scope → full detail incl. payments and traveller data; out-of-scope/unknown → 404 (identical)."
+      responses:
+        '200':
+          description: Booking detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Booking' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /operator/occupancy:
+    get:
+      tags: [operator]
+      operationId: getOccupancy
+      summary: Capacity counters for one service (UC-O05)
+      description: "Auth: session. Roles: operator (scoped). Counters are authoritative: capacity = remaining + held + consumed (DB-06 §1.1)."
+      parameters:
+        - { name: scheduleId, in: query, required: true, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' } }
+        - { name: date, in: query, required: true, schema: { type: string, format: date, pattern: '^\d{4}-\d{2}-\d{2}$' } }
+        - { name: classCode, in: query, schema: { type: string, description: "Omit for all classes" } }
+      responses:
+        '200':
+          description: Occupancy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/OccupancyResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /operator/passengers:
+    get:
+      tags: [operator]
+      operationId: lookupPassengers
+      summary: Passenger lookup scoped to operator's services (FR-PI-06)
+      description: |
+        Auth: session. Roles: operator. Returns only passengers holding bookings in scope
+        (API-OPEN-15); list view masks email/phone (NFR-SEC-14) — full contact only inside a
+        specific in-scope booking detail. Not a general user search (operators cannot manage users).
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, minLength: 3, maxLength: 120 }, description: "name / email / phone substring" }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Matched passengers (masked)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/PassengerLookupItem' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  # ---------------------------------------------------------------- master data (admin full; operator scoped)
+  /trains:
+    get:
+      tags: [master-data]
+      operationId: getTrains
+      summary: Train management list (FR-TR-01, FR-SC-06)
+      description: "Auth: session. Roles: operator (scoped per OQ-02), admin."
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [active, inactive] } }
+        - { name: q, in: query, schema: { type: string, maxLength: 120 }, description: "number/name substring" }
+        - { name: operatorId, in: query, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }, description: "Only when OQ-02 = Option A" }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Trains
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Train' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [master-data]
+      operationId: createTrain
+      summary: Create train (FR-TR-01)
+      description: "Auth: session. Roles: operator (scope per OQ-02), admin. Unique number (FR-TR-05)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [number, name]
+              properties:
+                number: { type: string, minLength: 2, maxLength: 15, pattern: '^[A-Z0-9-]+$', description: "Unique (FR-TR-05)" }
+                name: { type: string, minLength: 1, maxLength: 120 }
+                description: { type: string, maxLength: 500 }
+                operatorId: { type: string, pattern: '^[0-9a-fA-F]{24}$', description: "Only when OQ-02 = Option A" }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Train' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /trains/{trainId}:
+    parameters:
+      - { $ref: '#/components/parameters/trainId' }
+    get:
+      tags: [master-data]
+      operationId: getTrain
+      summary: Train detail
+      description: "Auth: session. Roles: operator (scoped), admin."
+      responses:
+        '200':
+          description: Train
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Train' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [master-data]
+      operationId: updateTrain
+      summary: Edit / deactivate train (FR-TR-02/03)
+      description: "Auth: session. Roles: operator (scope), admin. No DELETE — referenced trains are deactivated, never deleted (FR-TR-04)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                description: { type: string, maxLength: 500 }
+                status: { type: string, enum: [active, inactive] }
+                operatorId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Train' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /schedules:
+    get:
+      tags: [master-data]
+      operationId: listSchedules
+      summary: Schedule management list (FR-SC-06)
+      description: "Auth: session. Roles: operator (scoped), admin. Public search uses /search/schedules instead."
+      parameters:
+        - { name: trainId, in: query, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' } }
+        - { name: origin, in: query, schema: { type: string, maxLength: 10 }, description: "Station code" }
+        - { name: destination, in: query, schema: { type: string, maxLength: 10 }, description: "Station code" }
+        - { name: status, in: query, schema: { type: string, enum: [active, paused, archived] } }
+        - { name: date, in: query, schema: { type: string, format: date }, description: "Operates on this date?" }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Schedules
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Schedule' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [master-data]
+      operationId: createSchedule
+      summary: Create schedule (FR-SC-01/02/05/07)
+      description: |
+        Auth: session. Roles: operator (scope), admin. Validations: origin ≠ destination and
+        arrival > departure (FR-SC-05), operatingDays 0–6 non-empty (FR-SC-07), classes ≥ 1 with
+        capacity/fare (FR-SC-02, OQ-05/06), train and stations active, no duplicate active
+        schedule for same train+route+departure (409 DUPLICATE_SCHEDULE). `stops[]` accepted only
+        when OQ-04 approves intermediate stops (FR-SC-08).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScheduleInput' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Schedule' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /schedules/{scheduleId}:
+    parameters:
+      - { $ref: '#/components/parameters/scheduleId' }
+    get:
+      tags: [master-data]
+      operationId: getSchedule
+      summary: Schedule detail
+      description: "Auth: session. Roles: operator (scoped), admin."
+      responses:
+        '200':
+          description: Schedule
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Schedule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [master-data]
+      operationId: updateSchedule
+      summary: Edit schedule — future instances only (FR-SC-03)
+      description: |
+        Auth: session. Roles: operator (scope), admin. Partial edit of times/days/classes/status;
+        sold bookings keep their embedded snapshot (FR-SC-03, AC-TK-02) — history is never rewritten.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScheduleInput' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Schedule' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /schedules/{scheduleId}/pause:
+    parameters:
+      - { $ref: '#/components/parameters/scheduleId' }
+    post:
+      tags: [master-data]
+      operationId: pauseSchedule
+      summary: Pause schedule — no new bookings, existing intact (FR-SC-04)
+      description: "Auth: session. Roles: operator (scope), admin. Body empty."
+      responses:
+        '200':
+          description: Paused
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      scheduleId: { type: string }
+                      status: { type: string, enum: [paused] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /schedules/{scheduleId}/resume:
+    parameters:
+      - { $ref: '#/components/parameters/scheduleId' }
+    post:
+      tags: [master-data]
+      operationId: resumeSchedule
+      summary: Resume paused schedule (FR-SC-04)
+      description: "Auth: session. Roles: operator (scope), admin. Body empty."
+      responses:
+        '200':
+          description: Active
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      scheduleId: { type: string }
+                      status: { type: string, enum: [active] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ---------------------------------------------------------------- admin: users / staff
+  /admin/users:
+    get:
+      tags: [admin]
+      operationId: listUsers
+      summary: List / search all accounts (FR-PM-03, FR-OM-05)
+      description: "Auth: session. Roles: admin. Never returns passwordHash."
+      parameters:
+        - { name: role, in: query, schema: { type: string, enum: [passenger, operator, admin] } }
+        - { name: status, in: query, schema: { type: string, enum: [active, deactivated] } }
+        - { name: q, in: query, schema: { type: string, minLength: 3, maxLength: 120 }, description: "name/email/phone substring" }
+        - { name: sortBy, in: query, schema: { type: string, enum: [createdAt, name, lastLoginAt], default: createdAt } }
+        - { name: sortOrder, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/UserPublic' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [admin]
+      operationId: createUser
+      summary: Create staff account — operator or admin (FR-OM-01, FR-AU-02)
+      description: "Auth: session. Roles: admin (sole authority, AD-04). role=passenger rejected → use self-registration. Audited as staff.created."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, name, email, password]
+              properties:
+                role: { type: string, enum: [operator, admin] }
+                name: { type: string, minLength: 1, maxLength: 100 }
+                email: { type: string, format: email, maxLength: 254 }
+                phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
+                password: { type: string, minLength: 8, maxLength: 72 }
+                scope:
+                  type: array
+                  description: "Train ids — only when OQ-02 = Option A"
+                  items: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+      responses:
+        '201':
+          description: Staff account created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/UserPublic' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /admin/users/{userId}:
+    parameters:
+      - { name: userId, in: path, required: true, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' } }
+    get:
+      tags: [admin]
+      operationId: getUser
+      summary: User detail (FR-PM-03)
+      description: "Auth: session. Roles: admin."
+      responses:
+        '200':
+          description: User
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/UserPublic' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [admin]
+      operationId: updateUser
+      summary: Edit / deactivate / reactivate / change role (FR-OM-02, FR-PM-03/04)
+      description: |
+        Auth: session. Roles: admin. Guards: LAST_ADMIN (cannot demote/deactivate the final admin),
+        SELF_ROLE_CHANGE (admin cannot change own role). Deactivation blocks login immediately;
+        role change applies on target's next request (AUTH-09); history untouched (FR-PM-04).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
+                status: { type: string, enum: [active, deactivated] }
+                role: { type: string, enum: [passenger, operator, admin] }
+                scope:
+                  type: array
+                  items: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/UserPublic' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /admin/users/{userId}/password:
+    parameters:
+      - { name: userId, in: path, required: true, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' } }
+    post:
+      tags: [admin]
+      operationId: resetUserPassword
+      summary: Reset another user's password (FR-AU-07)
+      description: "Auth: session. Roles: admin. Audited as user.password_reset."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newPassword]
+              properties:
+                newPassword: { type: string, minLength: 8, maxLength: 72 }
+                mustChangeOnLogin: { type: boolean, default: false, description: "Assumption — Phase-2-friendly flag" }
+      responses:
+        '204': { description: Password reset }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------------- admin: bookings
+  /admin/bookings:
+    get:
+      tags: [admin]
+      operationId: listAdminBookings
+      summary: All bookings (FR-BH-04, UC-A05)
+      description: "Auth: session. Roles: admin. Index-backed filters (I8/I9, DB-05)."
+      parameters:
+        - { name: status, in: query, schema: { type: string, description: "Comma-list of booking status enum" } }
+        - { name: serviceDateFrom, in: query, schema: { type: string, format: date } }
+        - { name: serviceDateTo, in: query, schema: { type: string, format: date } }
+        - { name: createdFrom, in: query, schema: { type: string, format: date } }
+        - { name: createdTo, in: query, schema: { type: string, format: date } }
+        - { name: scheduleId, in: query, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' } }
+        - { name: trainId, in: query, schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' } }
+        - { name: q, in: query, schema: { type: string, minLength: 3, maxLength: 120 }, description: "bookingRef / passenger name / phone" }
+        - { name: sortBy, in: query, schema: { type: string, enum: [createdAt], default: createdAt } }
+        - { name: sortOrder, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Bookings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/BookingSummary' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/bookings/{bookingRef}:
+    parameters:
+      - { $ref: '#/components/parameters/bookingRef' }
+    get:
+      tags: [admin]
+      operationId: getAdminBooking
+      summary: Any booking detail (AD-03)
+      description: "Auth: session. Roles: admin. Same payload as passenger detail plus userId and full payment records."
+      responses:
+        '200':
+          description: Booking detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Booking' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/bookings/{bookingRef}/cancel:
+    parameters:
+      - { $ref: '#/components/parameters/bookingRef' }
+    post:
+      tags: [admin]
+      operationId: adminCancelBooking
+      summary: Cancel any booking — support action (AD-06, FR-CN-07, UC-A06)
+      description: |
+        Auth: session. Roles: admin (Operator variant GATED on OQ-11). Same state machine as the
+        passenger cancel; reason required; after-departure/deadline override is an assumption
+        pending OQ-11 — fee and refund still policy-computed. Audited as booking.cancelled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        '200':
+          description: Cancelled booking (updated payload incl. cancellation + refund blocks)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Booking' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ---------------------------------------------------------------- admin: payments
+  /admin/payments:
+    get:
+      tags: [admin, payments]
+      operationId: listAdminPayments
+      summary: All payments incl. exception filters (FR-PY-06, FR-DB-04)
+      description: "Auth: session. Roles: admin. Gateway internals appear only in detail (NFR-SEC-14)."
+      parameters:
+        - { name: status, in: query, schema: { type: string, description: "Comma-list: initiated|session_active|validated|failed|cancelled|pending_reported|expired" } }
+        - { name: createdFrom, in: query, schema: { type: string, format: date } }
+        - { name: createdTo, in: query, schema: { type: string, format: date } }
+        - { name: bookingRef, in: query, schema: { type: string, maxLength: 20 } }
+        - { name: q, in: query, schema: { type: string, minLength: 3, maxLength: 120 }, description: "paymentRef substring" }
+        - { name: sortBy, in: query, schema: { type: string, enum: [createdAt, amount], default: createdAt } }
+        - { name: sortOrder, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Payments
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/PaymentAdmin' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/payments/{paymentRef}:
+    parameters:
+      - { name: paymentRef, in: path, required: true, schema: { type: string, maxLength: 64 } }
+    get:
+      tags: [admin, payments]
+      operationId: getAdminPayment
+      summary: Payment detail incl. gateway references (FR-PY-06)
+      description: "Auth: session. Roles: admin. Shows valId/bankTranId/sessionKey/ipn counters (DB-03 §7). Never card data — none exists."
+      responses:
+        '200':
+          description: Payment detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/PaymentAdmin' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/payments/{paymentRef}/revalidate:
+    parameters:
+      - { name: paymentRef, in: path, required: true, schema: { type: string, maxLength: 64 } }
+    post:
+      tags: [admin, payments]
+      operationId: revalidatePayment
+      summary: Re-run gateway validation/transaction query — exception resolution (UC-A08, FR-PY-04)
+      description: |
+        Auth: session. Roles: admin. Server calls validate/transactionQuery; outcome applied via
+        the same idempotent confirmation path as IPN (DB-06 §7.4) — revalidating a confirmed
+        payment is a no-op; mismatches set mismatchReason and leave the booking untouched (AC-PY-08).
+        Gateway timeout → 502 with no state change.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, description: "Empty — gateway query is server-to-server" }
+      responses:
+        '200':
+          description: Resolution result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      paymentRef: { type: string }
+                      previousStatus: { type: string }
+                      status: { type: string }
+                      bookingStatus: { type: string }
+                      resolvedAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/GatewayUnavailable' }
+
+  # ---------------------------------------------------------------- admin: refunds
+  /admin/refunds:
+    get:
+      tags: [admin, payments]
+      operationId: listRefunds
+      summary: Refund approval queue (FR-DB-04, UC-A07)
+      description: "Auth: session. Roles: admin. Default ordering oldest-first (I14, DB-05)."
+      parameters:
+        - { name: status, in: query, schema: { type: string, description: "Comma-list: requested|approved|processing|completed|failed" } }
+        - { name: createdFrom, in: query, schema: { type: string, format: date } }
+        - { name: createdTo, in: query, schema: { type: string, format: date } }
+        - { name: bookingRef, in: query, schema: { type: string, maxLength: 20 } }
+        - { name: sortBy, in: query, schema: { type: string, enum: [createdAt, amount], default: createdAt } }
+        - { name: sortOrder, in: query, schema: { type: string, enum: [asc, desc], default: asc } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: Refunds
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/RefundAdmin' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/refunds/{refundRef}:
+    parameters:
+      - { name: refundRef, in: path, required: true, schema: { type: string, maxLength: 64 } }
+    get:
+      tags: [admin, payments]
+      operationId: getRefund
+      summary: Refund detail incl. gateway refund references (DB-03 §8)
+      description: "Auth: session. Roles: admin."
+      responses:
+        '200':
+          description: Refund
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/RefundAdmin' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/refunds/{refundRef}/approve:
+    parameters:
+      - { name: refundRef, in: path, required: true, schema: { type: string, maxLength: 64 } }
+    post:
+      tags: [admin, payments]
+      operationId: approveRefund
+      summary: Approve refund — requested → approved (FR-RF-04, UC-A07)
+      description: |
+        Auth: session. Roles: admin (Operator participation gated by OQ-11). Conditional transition:
+        duplicate approval → 409 INVALID_STATE (second approver matches nothing — ARCH-05 §5 #7).
+        Side effect: booking mirror → refund_pending (DB-06 §8.3). Audited as refund.approved.
+      responses:
+        '200':
+          description: Approved refund
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/RefundAdmin' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /admin/refunds/{refundRef}/process:
+    parameters:
+      - { name: refundRef, in: path, required: true, schema: { type: string, maxLength: 64 } }
+    post:
+      tags: [admin, payments]
+      operationId: processRefund
+      summary: Execute refund — approved → processing (FR-RF-03)
+      description: |
+        Auth: session. Roles: admin. `mode: gateway` (default) calls initiateRefund with stored
+        amount, copied bank_tran_id and generated refe_id (payment-apis.md §7); `mode: manual`
+        records an Admin-executed bank transfer (OQ-10). Amount is never client-supplied (FR-RF-05).
+        No validated payment anchor → 402 PAYMENT_REQUIRED. Gateway refusal → 409
+        REFUND_NOT_SUPPORTED with failureReason recorded (manual fallback available).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [gateway, manual], default: gateway }
+                note: { type: string, maxLength: 500, description: "Required when mode=manual" }
+      responses:
+        '200':
+          description: Refund processing / advanced
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/RefundAdmin' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/GatewayUnavailable' }
+
+  /admin/refunds/{refundRef}/retry:
+    parameters:
+      - { name: refundRef, in: path, required: true, schema: { type: string, maxLength: 64 } }
+    post:
+      tags: [admin, payments]
+      operationId: retryRefund
+      summary: Retry a failed refund (FR-RF-07)
+      description: "Auth: session. Roles: admin. Only `failed` is retryable → 409 otherwise. Failure stays visible until resolved."
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [gateway, manual], default: gateway }
+                note: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Refund back to processing
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/RefundAdmin' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/GatewayUnavailable' }
+
+  # ---------------------------------------------------------------- admin: dashboard / settings
+  /admin/dashboard:
+    get:
+      tags: [admin]
+      operationId: getDashboard
+      summary: System-wide KPIs, status distribution, recent bookings (FR-DB-01…03/05, UC-A01)
+      description: "Auth: session. Roles: admin. Date-range filtered (≤ 366 days); revenue from validated payments (indexed, NFR-PERF-07)."
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date }, description: "Default: 30 days ago" }
+        - { name: to, in: query, schema: { type: string, format: date }, description: "Default: today" }
+      responses:
+        '200':
+          description: Dashboard metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/AdminDashboard' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/dashboard/exceptions:
+    get:
+      tags: [admin]
+      operationId: getExceptions
+      summary: Actionable exception queues (FR-DB-04, UC-A08)
+      description: "Auth: session. Roles: admin. Exact counts + capped item lists; paginate via the dedicated endpoints."
+      responses:
+        '200':
+          description: Exception queues
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/ExceptionsResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/settings:
+    patch:
+      tags: [admin]
+      operationId: updateSettings
+      summary: Update business policies (FR-AD-08, UC-A04)
+      description: |
+        Auth: session. Roles: admin (sole — AD-08). Policies are data, not code (NFR-MNT-02).
+        Never editable here: currency, timezone, gateway credentials (env-only, FR-PY-12).
+        Audited as settings.updated with before/after. Tier-validation rules are an assumption
+        pending OQ-09a.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                paymentWindowMinutes: { type: integer, minimum: 1, maximum: 120, description: "OQ-09 (assumed 15)" }
+                maxSeatsPerBooking: { type: integer, minimum: 1, maximum: 20, description: "OQ-20 (assumed 6)" }
+                bookingHorizonDays: { type: integer, minimum: 1, maximum: 365, description: "Assumed 30" }
+                cancellationPolicy:
+                  type: array
+                  description: "OQ-09a — placeholder tiers, not agreed values"
+                  items:
+                    type: object
+                    required: [label, fromHoursBeforeDeparture, feePercent]
+                    properties:
+                      label: { type: string, maxLength: 60 }
+                      fromHoursBeforeDeparture: { type: number }
+                      feePercent: { type: number, minimum: 0, maximum: 100 }
+      responses:
+        '200':
+          description: Updated settings (public subset)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/SettingsPublic' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+# ==============================================================================
+# components
+# ==============================================================================
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sid
+      description: |
+        httpOnly, Secure, SameSite=Lax session cookie (ADR-003). Opaque reference resolved
+        server-side against the sessions collection; role read live from users (AUTH-09).
+        No bearer-token scheme exists in this API.
+
+  parameters:
+    page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      description: Clamped to 100, not rejected
+    bookingRef:
+      name: bookingRef
+      in: path
+      required: true
+      schema: { type: string, pattern: '^RB-[A-Z0-9]{8}$', maxLength: 20 }
+      description: PNR (format is an assumption — DB-03 §6)
+    scheduleId:
+      name: scheduleId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+    trainId:
+      name: trainId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+    stationId:
+      name: stationId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+
+  headers:
+    XCorrelationId:
+      description: Correlation identifier echoed on every response (NFR-ERR-04)
+      schema: { type: string }
+    RetryAfter:
+      description: Seconds to wait (429/503)
+      schema: { type: integer }
+
+  responses:
+    BadRequest:
+      description: Validation or malformed request — `details[]` lists fields (NFR-ERR-01)
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: '`AUTH_REQUIRED` / `SESSION_EXPIRED` / `ACCOUNT_DEACTIVATED` — re-login'
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: '`FORBIDDEN` — authenticated but role not allowed (never used for ownership)'
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: '`NOT_FOUND` — unknown **or** not owned/scoped (identical; IDOR defence)'
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: '`INVALID_STATE` / `CONFLICT` / unique violation / duplicate submission (409)'
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PaymentRequired:
+      description: '`PAYMENT_REQUIRED` — operation needs a validated payment that does not exist (402)'
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: '`RATE_LIMITED` — see Retry-After (NFR-SEC-08/09)'
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    GatewayUnavailable:
+      description: '`GATEWAY_UNAVAILABLE` — SSLCommerz call failed/timed out; no state change (502, NFR-REL-05)'
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ServiceDisabled:
+      description: '`SERVICE_DISABLED` — payments feature flag off (503, NFR-AVA-03)'
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PayloadTooLarge:
+      description: '`PAYLOAD_TOO_LARGE` — body-size limit (413, NFR-ERR-07)'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Internal:
+      description: '`INTERNAL` — unmapped defect; correlation id logged, no internals exposed (500, NFR-SEC-13)'
+      headers: { X-Correlation-Id: { $ref: '#/components/headers/XCorrelationId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    # ---- envelope / errors
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, description: "Stable machine-readable code — clients branch on this" }
+        message: { type: string, description: "Human-actionable (NFR-ERR-02)" }
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string, description: "Body/query path, e.g. travellers[1].age" }
+              message: { type: string }
+    PageMeta:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+
+    # ---- users / auth
+    UserPublic:
+      type: object
+      properties:
+        userId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        role: { type: string, enum: [passenger, operator, admin] }
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string, nullable: true }
+        status: { type: string, enum: [active, deactivated] }
+        profile:
+          type: object
+          nullable: true
+          properties:
+            dateOfBirth: { type: string, format: date, nullable: true }
+            gender: { type: string, enum: [male, female, other], nullable: true }
+        lastLoginAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+      description: "Never includes passwordHash (NFR-SEC-01)"
+    RegisterRequest:
+      type: object
+      required: [name, email, phone, password]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 254 }
+        phone: { type: string, pattern: '^\+?[0-9]{8,15}$', description: "Required (assumption, OQ-18)" }
+        password: { type: string, minLength: 8, maxLength: 72 }
+        profile:
+          type: object
+          properties:
+            dateOfBirth: { type: string, format: date }
+            gender: { type: string, enum: [male, female, other] }
+      description: "role is NOT accepted (mass-assignment defence, NFR-SEC-06)"
+
+    # ---- catalogue
+    Station:
+      type: object
+      properties:
+        stationId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        code: { type: string, maxLength: 10 }
+        name: { type: string }
+        city: { type: string }
+        address: { type: string, nullable: true }
+        status: { type: string, enum: [active, inactive] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Train:
+      type: object
+      properties:
+        trainId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        number: { type: string, maxLength: 15 }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        operatorId: { type: string, nullable: true, description: "Only when OQ-02 = Option A" }
+        status: { type: string, enum: [active, inactive] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ScheduleClass:
+      type: object
+      required: [code, name, capacity, fare]
+      properties:
+        code: { type: string, enum: [ac_sleeper, sleeper, general], description: "Enum assumption — OQ-05" }
+        name: { type: string, maxLength: 60 }
+        capacity: { type: integer, minimum: 1, maximum: 1000 }
+        fare: { type: number, minimum: 0, description: "BDT, 2 dp — fare model OQ-06" }
+    Schedule:
+      type: object
+      properties:
+        scheduleId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        trainId: { type: string }
+        trainNumber: { type: string }
+        trainName: { type: string }
+        origin: { $ref: '#/components/schemas/StationRef' }
+        destination: { $ref: '#/components/schemas/StationRef' }
+        operatingDays:
+          type: array
+          items: { type: integer, minimum: 0, maximum: 6 }
+          description: "0=Sunday … 6=Saturday (FR-SC-07)"
+        departureTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        arrivalTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        classes:
+          type: array
+          items: { $ref: '#/components/schemas/ScheduleClass' }
+        stops:
+          type: array
+          description: "Only when OQ-04 approves intermediate stops (FR-SC-08)"
+          items:
+            type: object
+            properties:
+              stationId: { type: string }
+              arrivalTime: { type: string, nullable: true }
+              departureTime: { type: string, nullable: true }
+              sequence: { type: integer }
+        operatorId: { type: string, nullable: true }
+        status: { type: string, enum: [active, paused, archived] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    StationRef:
+      type: object
+      properties:
+        stationId: { type: string }
+        code: { type: string }
+        name: { type: string }
+    ScheduleInput:
+      type: object
+      description: "Create: all required fields. PATCH: same fields, all optional (partial update)."
+      properties:
+        trainId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        originStationId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        destinationStationId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        operatingDays:
+          type: array
+          minItems: 1
+          items: { type: integer, minimum: 0, maximum: 6 }
+        departureTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        arrivalTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        classes:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/ScheduleClass' }
+        operatorId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        status: { type: string, enum: [active, paused, archived] }
+
+    # ---- search / availability
+    SearchResultItem:
+      type: object
+      properties:
+        scheduleId: { type: string }
+        trainNumber: { type: string }
+        trainName: { type: string }
+        origin: { $ref: '#/components/schemas/StationRef' }
+        destination: { $ref: '#/components/schemas/StationRef' }
+        serviceDate: { type: string, format: date, description: "Asia/Dhaka business day (DB-01 §4)" }
+        departureTime: { type: string }
+        arrivalTime: { type: string }
+        durationMinutes: { type: integer }
+        classes:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+              fare: { type: number, description: "BDT" }
+              remaining: { type: integer, description: "Live-ish (≤2 s staleness, NFR-DC-10)" }
+    AvailabilityResult:
+      type: object
+      properties:
+        scheduleId: { type: string }
+        serviceDate: { type: string, format: date }
+        status: { type: string, enum: [active] }
+        trainNumber: { type: string }
+        trainName: { type: string }
+        departureTime: { type: string }
+        arrivalTime: { type: string }
+        classes:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+              fare: { type: number }
+              capacity: { type: integer }
+              remaining: { type: integer }
+
+    # ---- bookings
+    Traveller:
+      type: object
+      required: [name, age, gender]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        age: { type: integer, minimum: 0, maximum: 120 }
+        gender: { type: string, enum: [male, female, other], description: "Assumption (FR-PI-01)" }
+        seatNumber: { type: string, nullable: true, description: "Assigned at confirmation when OQ-12 = auto" }
+    Journey:
+      type: object
+      description: "Purchase-time snapshot — never rewritten by later schedule edits (FR-SC-03, P6)"
+      properties:
+        scheduleId: { type: string }
+        serviceDate: { type: string, format: date }
+        trainId: { type: string }
+        trainNumber: { type: string }
+        trainName: { type: string }
+        origin: { $ref: '#/components/schemas/StationRef' }
+        destination: { $ref: '#/components/schemas/StationRef' }
+        departureTime: { type: string }
+        arrivalTime: { type: string }
+        farePerSeat: { type: number }
+    Pricing:
+      type: object
+      properties:
+        subtotal: { type: number }
+        total: { type: number }
+        currency: { type: string, enum: [BDT] }
+    Cancellation:
+      type: object
+      properties:
+        cancelledAt: { type: string, format: date-time }
+        cancelledBy:
+          type: object
+          properties:
+            userId: { type: string }
+            role: { type: string }
+            name: { type: string }
+        reason: { type: string, nullable: true }
+        source: { type: string, enum: [passenger, admin, operator, system] }
+        policy:
+          type: object
+          properties:
+            tierLabel: { type: string }
+            feePercent: { type: number, nullable: true }
+            feeAmount: { type: number }
+            refundableAmount: { type: number }
+            computedAt: { type: string, format: date-time, nullable: true }
+    PaymentSummary:
+      type: object
+      properties:
+        paymentRef: { type: string }
+        attempt: { type: integer }
+        status: { type: string, enum: [initiated, session_active, validated, failed, cancelled, pending_reported, expired] }
+        amount: { type: number }
+        currency: { type: string, enum: [BDT] }
+        createdAt: { type: string, format: date-time }
+    RefundSummary:
+      type: object
+      description: "Passenger-visible refund block (FR-RF-06)"
+      properties:
+        refundRef: { type: string }
+        status: { type: string, enum: [requested, approved, processing, completed, failed] }
+        amount: { type: number }
+        currency: { type: string, enum: [BDT] }
+        policy:
+          type: object
+          properties:
+            tierLabel: { type: string }
+            feeAmount: { type: number }
+            refundableAmount: { type: number }
+        processedAt: { type: string, format: date-time, nullable: true }
+    Ticket:
+      type: object
+      description: "Projection of booking state — there is no separate ticket record (DB-01 §3)"
+      properties:
+        printable: { type: boolean }
+        status: { type: string, enum: [CONFIRMED, CANCELLED, PENDING, EXPIRED] }
+    Booking:
+      type: object
+      properties:
+        bookingRef: { type: string, pattern: '^RB-[A-Z0-9]{8}$' }
+        userId: { type: string, description: "Present for staff views" }
+        status:
+          type: string
+          enum: [pending_payment, confirmed, expired, cancelled_no_refund, cancelled, refund_pending, refunded, departed, completed]
+        seatCount: { type: integer }
+        classCode: { type: string }
+        journey: { $ref: '#/components/schemas/Journey' }
+        travellers:
+          type: array
+          items: { $ref: '#/components/schemas/Traveller' }
+        contact:
+          type: object
+          properties:
+            phone: { type: string }
+            email: { type: string, format: email }
+        pricing: { $ref: '#/components/schemas/Pricing' }
+        expiresAt: { type: string, format: date-time, nullable: true, description: "Hold deadline when pending (FR-BK-05)" }
+        confirmedAt: { type: string, format: date-time, nullable: true }
+        payments:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentSummary' }
+        cancellation: { $ref: '#/components/schemas/Cancellation' }
+        refund: { $ref: '#/components/schemas/RefundSummary' }
+        ticket: { $ref: '#/components/schemas/Ticket' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    BookingSummary:
+      type: object
+      properties:
+        bookingRef: { type: string }
+        status: { type: string }
+        seatCount: { type: integer }
+        classCode: { type: string }
+        serviceDate: { type: string, format: date }
+        trainNumber: { type: string }
+        trainName: { type: string }
+        origin: { $ref: '#/components/schemas/StationRef' }
+        destination: { $ref: '#/components/schemas/StationRef' }
+        departureTime: { type: string }
+        passengerName: { type: string, description: "First traveller — staff lists only (FR-PI-06)" }
+        total: { type: number }
+        currency: { type: string, enum: [BDT] }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        userId: { type: string, description: "Staff lists only" }
+        createdAt: { type: string, format: date-time }
+    CreateBookingRequest:
+      type: object
+      required: [scheduleId, serviceDate, classCode, seatCount, travellers, contact]
+      properties:
+        scheduleId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        serviceDate: { type: string, format: date, pattern: '^\d{4}-\d{2}-\d{2}$' }
+        classCode: { type: string }
+        seatCount: { type: integer, minimum: 1, maximum: 6, description: "max = settings.maxSeatsPerBooking (OQ-20, assumed 6)" }
+        travellers:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items: { $ref: '#/components/schemas/Traveller' }
+          description: "Length must equal seatCount (service guard)"
+        contact:
+          type: object
+          required: [phone, email]
+          properties:
+            phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
+            email: { type: string, format: email }
+      description: "No pricing/status/bookingRef accepted — all server-derived (NFR-SEC-06)"
+
+    # ---- payments
+    PaymentInitResult:
+      type: object
+      properties:
+        paymentRef: { type: string, description: "Sent to gateway as tran_id — unique per attempt" }
+        bookingRef: { type: string }
+        amount: { type: number }
+        currency: { type: string, enum: [BDT] }
+        redirectUrl: { type: string, format: uri, description: "GatewayPageURL — full-page redirect, hosted checkout (ADR-006)" }
+        expiresAt: { type: string, format: date-time }
+    PaymentStatus:
+      type: object
+      properties:
+        paymentRef: { type: string }
+        bookingRef: { type: string }
+        attempt: { type: integer }
+        status: { type: string, enum: [initiated, session_active, validated, failed, cancelled, pending_reported, expired] }
+        amount: { type: number }
+        currency: { type: string, enum: [BDT] }
+        bookingStatus: { type: string, description: "Mirror the UI trusts for navigation (FR-CF-03)" }
+        validatedAt: { type: string, format: date-time, nullable: true }
+        updatedAt: { type: string, format: date-time }
+      description: "No gateway internals (valId/bankTranId) — support data only (NFR-SEC-14)"
+    PaymentAdmin:
+      type: object
+      properties:
+        paymentRef: { type: string }
+        bookingId: { type: string, nullable: true }
+        bookingRef: { type: string }
+        attempt: { type: integer }
+        amount: { type: number }
+        currency: { type: string, enum: [BDT] }
+        status: { type: string, enum: [initiated, session_active, validated, failed, cancelled, pending_reported, expired] }
+        gateway:
+          type: object
+          nullable: true
+          properties:
+            sessionKey: { type: string, nullable: true }
+            valId: { type: string, nullable: true }
+            bankTranId: { type: string, nullable: true }
+            cardType: { type: string, nullable: true }
+            cardIssuer: { type: string, nullable: true }
+        validation:
+          type: object
+          nullable: true
+          properties:
+            validatedAt: { type: string, format: date-time, nullable: true }
+            result: { type: string, nullable: true, description: "Exact enum verify M5 (AD-OPEN-7)" }
+            mismatchReason: { type: string, nullable: true }
+        ipn:
+          type: object
+          properties:
+            receivedAt: { type: string, format: date-time, nullable: true }
+            count: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+      description: "Never contains card data or credentials (FR-PY-07, DB-07 §2.2)"
+
+    # ---- notifications
+    Notification:
+      type: object
+      properties:
+        notificationId: { type: string, pattern: '^[0-9a-fA-F]{24}$' }
+        type: { type: string, enum: [booking_confirmed, payment_failed, payment_pending, booking_expired, booking_cancelled, refund_updated] }
+        title: { type: string }
+        body: { type: string }
+        data:
+          type: object
+          nullable: true
+          description: "Display payload (bookingRef, amount) — no hard reference"
+        readAt: { type: string, format: date-time, nullable: true, description: "null = unread" }
+        createdAt: { type: string, format: date-time }
+
+    # ---- settings
+    SettingsPublic:
+      type: object
+      properties:
+        paymentWindowMinutes: { type: integer, description: "OQ-09 (assumed 15)" }
+        maxSeatsPerBooking: { type: integer, description: "OQ-20 (assumed 6)" }
+        bookingHorizonDays: { type: integer, description: "Assumed 30" }
+        cancellationPolicy:
+          type: array
+          description: "OQ-09a placeholder tiers"
+          items:
+            type: object
+            properties:
+              label: { type: string }
+              fromHoursBeforeDeparture: { type: number }
+              feePercent: { type: number }
+        currency: { type: string, enum: [BDT] }
+        timezone: { type: string, example: Asia/Dhaka }
+      description: "Policy only — never credentials or gateway config (FR-PY-12)"
+
+    # ---- operator views
+    OccupancyClass:
+      type: object
+      properties:
+        classCode: { type: string }
+        capacity: { type: integer }
+        remaining: { type: integer }
+        held: { type: integer }
+        consumed: { type: integer }
+        pendingBookings: { type: integer, description: "Context read only — counters are authoritative (DB-06 §1.1)" }
+        confirmedBookings: { type: integer }
+    OccupancyResult:
+      type: object
+      properties:
+        scheduleId: { type: string }
+        serviceDate: { type: string, format: date }
+        classes:
+          type: array
+          items: { $ref: '#/components/schemas/OccupancyClass' }
+    OperatorDashboard:
+      type: object
+      properties:
+        date: { type: string, format: date }
+        upcomingDepartures:
+          type: array
+          items:
+            type: object
+            properties:
+              scheduleId: { type: string }
+              trainNumber: { type: string }
+              trainName: { type: string }
+              origin: { $ref: '#/components/schemas/StationRef' }
+              destination: { $ref: '#/components/schemas/StationRef' }
+              departureTime: { type: string }
+              occupancy:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    classCode: { type: string }
+                    capacity: { type: integer }
+                    held: { type: integer }
+                    consumed: { type: integer }
+                    remaining: { type: integer }
+        totals:
+          type: object
+          properties:
+            departures: { type: integer }
+            confirmedBookings: { type: integer }
+            pendingBookings: { type: integer }
+            cancellations: { type: integer }
+    PassengerLookupItem:
+      type: object
+      properties:
+        userId: { type: string }
+        name: { type: string }
+        email: { type: string, description: "Masked in list view (NFR-SEC-14)" }
+        phone: { type: string, description: "Masked in list view" }
+        bookingsInScope: { type: integer }
+        lastBookingRef: { type: string }
+      description: "Only passengers with bookings in operator scope (API-OPEN-15)"
+
+    # ---- admin views
+    AdminDashboard:
+      type: object
+      properties:
+        range:
+          type: object
+          properties:
+            from: { type: string, format: date }
+            to: { type: string, format: date }
+        totals:
+          type: object
+          properties:
+            bookings: { type: integer }
+            confirmed: { type: integer }
+            revenue: { type: number, description: "Σ validated payments in range (BDT)" }
+            currency: { type: string, enum: [BDT] }
+            cancellations: { type: integer }
+            refundsPending: { type: integer }
+        statusDistribution:
+          type: object
+          description: "Counts keyed by all 9 booking statuses (FR-DB-02)"
+          additionalProperties: { type: integer }
+        recent:
+          type: array
+          description: "Latest 10 (FR-DB-03)"
+          items: { $ref: '#/components/schemas/BookingSummary' }
+    ExceptionsResult:
+      type: object
+      properties:
+        paymentMismatches: { $ref: '#/components/schemas/ExceptionQueue' }
+        pendingReported: { $ref: '#/components/schemas/ExceptionQueue' }
+        failedRefunds: { $ref: '#/components/schemas/ExceptionQueue' }
+        pendingRefunds: { $ref: '#/components/schemas/ExceptionQueue' }
+        stalePendingBookings: { $ref: '#/components/schemas/ExceptionQueue' }
+    ExceptionQueue:
+      type: object
+      properties:
+        count: { type: integer, description: "Exact count" }
+        items:
+          type: array
+          description: "Capped at 10 — paginate via dedicated endpoints"
+          items:
+            type: object
+            additionalProperties: true
+    RefundAdmin:
+      type: object
+      properties:
+        refundRef: { type: string }
+        bookingId: { type: string, nullable: true }
+        bookingRef: { type: string }
+        paymentRef: { type: string, nullable: true }
+        amount: { type: number, description: "≤ amount paid (FR-RF-05) — never client-supplied" }
+        currency: { type: string, enum: [BDT] }
+        status: { type: string, enum: [requested, approved, processing, completed, failed] }
+        reason: { type: string }
+        policy:
+          type: object
+          properties:
+            tierLabel: { type: string }
+            feeAmount: { type: number }
+            refundableAmount: { type: number }
+            computedAt: { type: string, format: date-time }
+        approvedBy: { type: string, nullable: true }
+        approvedAt: { type: string, format: date-time, nullable: true }
+        gateway:
+          type: object
+          nullable: true
+          properties:
+            refeId: { type: string, nullable: true }
+            refundRefId: { type: string, nullable: true }
+            bankTranId: { type: string, nullable: true }
+            lastQueriedAt: { type: string, format: date-time, nullable: true }
+        failureReason: { type: string, nullable: true }
+        processedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+      description: "Never deleted, never amount-edited (NFR-DC-08)"
+
