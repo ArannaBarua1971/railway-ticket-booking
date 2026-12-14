@@ -42,15 +42,15 @@ bus-ticket/
 │   ├── 04-database/              DB-01…08
 │   ├── 05-api/                   API-01…07 + openapi.yaml (63 operations)
 │   └── 06-ui-ux/                 Reserved placeholder (UI/UX phase has not run)
-├── backend/                      Express + Mongoose API
-│   ├── package.json              deps: express, mongoose, cors, dotenv, sslcommerz-lts
+├── backend/                      Express + MongoDB API — native driver, no ODM
+│   ├── package.json              deps: express, mongodb, cors, dotenv, sslcommerz-lts
 │   ├── tsconfig.json             strict, CommonJS, outDir dist/
 │   ├── .env.example              env template — placeholders only, no real credentials
 │   └── src/
 │       ├── server.ts             bootstrap: config → DB connect → listen → graceful shutdown
 │       ├── app.ts                express assembly: json → correlation → /api/v1 → 404 → error handler
 │       ├── routes/index.ts       mounts every module router under /api/v1 (one line per module)
-│       ├── config/               env reader, mongoose connection, logger
+│       ├── config/               env reader, MongoDB connection (native driver), logger
 │       ├── middleware/           correlation, authenticate, authorize, validate, rate-limit, error-handler, not-found
 │       ├── modules/              ← all business modules, one folder (§4)
 │       ├── utils/                ApiError, async-handler, pagination, date helpers

@@ -9,3 +9,33 @@
  *
  * PLACEHOLDER — created during the scaffolding phase; no business logic implemented yet.
  */
+
+import { BookingStatus } from "../../constants/booking-status";
+
+export interface Pricing {
+  subtotal: number;
+  total: number;
+  currency: "BDT";
+}
+export interface Traveller {
+  name: string;
+  age: number;
+  gender: string;
+  seatNumber?: string;
+}
+
+export interface Booking {
+  _id: string;
+  bookingRef: string;
+  userId: string;
+  status: BookingStatus;
+  seatCount: number;
+  classCode: string;
+  travellers: Traveller[];
+  contact: string;
+  pricing: Pricing;
+  expiresAt?: Date;
+  confirmedAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}

@@ -9,7 +9,7 @@ A monorepo for a railway ticket booking platform: **Next.js (App Router) fronten
 ```
 bus-ticket/
 ├── frontend/          Next.js App Router app (TypeScript, Tailwind, Shadcn UI)
-├── backend/           Express + Mongoose API (TypeScript, modular architecture)
+├── backend/           Express + MongoDB API — native driver, no ODM (TypeScript, modular architecture)
 ├── docs/              The specification — source of truth for everything
 │   ├── 01-requirements/   REQ-01…07: roles, 108 FRs, 63 NFRs, rules, use cases, ACs
 │   ├── 02-planning/       PLAN-01…07: scope, MoSCoW, roadmap, milestones, risks

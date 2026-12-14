@@ -5,4 +5,5 @@
  * Failure: 401 AUTH_REQUIRED / SESSION_EXPIRED / ACCOUNT_DEACTIVATED (API-07 §3.1).
  * PLACEHOLDER — deliberately not implemented in the scaffolding phase (security-critical).
  */
-export {};
+
+

@@ -5,4 +5,22 @@
  * service layer, never here (API-01 §3, IDOR defence).
  * PLACEHOLDER — not implemented during scaffolding.
  */
-export {};
+
+import { Role } from "../constants/roles";
+import { auth } from "../lib/auth";
+import { fromNodeHeaders } from "better-auth/node";
+import type { NextFunction, Request, Response } from "express";
+
+const authorize = async (...roles: Role[]) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
+
+    const session = await auth.api.getSession({
+      headers: fromNodeHeaders(req.headers),
+    });
+
+    console.log(session)
+    next()
+  };
+};
+
+export {authorize};
