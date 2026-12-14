@@ -8,3 +8,16 @@
  *
  * PLACEHOLDER — created during the scaffolding phase; no business logic implemented yet.
  */
+
+import { Train, TrainCollection } from "./train.model"
+
+const loadTrains=async()=>{
+    const data=await TrainCollection.find({}).toArray()
+
+    return data;
+}
+
+
+export  default{
+    loadTrains
+} 

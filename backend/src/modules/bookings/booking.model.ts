@@ -10,6 +10,7 @@
  * PLACEHOLDER — created during the scaffolding phase; no business logic implemented yet.
  */
 
+import { db } from "../../config/database";
 import { BookingStatus } from "../../constants/booking-status";
 
 export interface Pricing {
@@ -39,3 +40,5 @@ export interface Booking {
   createdAt: Date;
   updatedAt: Date;
 }
+
+export const BookingCollection=db.collection("bookings")

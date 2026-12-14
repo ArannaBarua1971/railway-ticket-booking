@@ -27,4 +27,4 @@ import { bookingRoutes } from '../modules/bookings/booking.route';
 // apiRouter.use('<prefix>', platformRoutes);   // platform — NFR-REL-07 · API-01 §9
 */
 export const apiRouter = Router();
-apiRouter.use('/booking', bookingRoutes);   // bookings — FR-BK-01…11, FR-BH-* · API-03 §2, API-05 §4
+apiRouter.use('/bookings', bookingRoutes);   // bookings — FR-BK-01…11, FR-BH-* · API-03 §2, API-05 §4

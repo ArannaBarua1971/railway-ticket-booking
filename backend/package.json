@@ -8,14 +8,15 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "seed:trains": "tsx scripts/seed-trains.ts"
   },
   "dependencies": {
+    "@better-auth/mongo-adapter": "^1.7.30",
     "better-auth": "^1.7.30",
     "cors": "^2.8.6",
     "dotenv": "^16.4.5",
     "express": "^4.22.3",
-    "mongobd": "^0.0.1-security.0",
     "mongodb": "^6.10.0",
     "sslcommerz-lts": "^1.1.0"
   },

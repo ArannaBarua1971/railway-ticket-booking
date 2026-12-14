@@ -43,9 +43,10 @@ bus-ticket/
 │   ├── 05-api/                   API-01…07 + openapi.yaml (63 operations)
 │   └── 06-ui-ux/                 Reserved placeholder (UI/UX phase has not run)
 ├── backend/                      Express + MongoDB API — native driver, no ODM
-│   ├── package.json              deps: express, mongodb, cors, dotenv, sslcommerz-lts
+│   ├── package.json              deps: express, mongodb, better-auth, @better-auth/mongo-adapter, cors, dotenv, sslcommerz-lts
 │   ├── tsconfig.json             strict, CommonJS, outDir dist/
 │   ├── .env.example              env template — placeholders only, no real credentials
+│   ├── scripts/                  seed data (milestone 0.5) — seed-trains.ts → npm run seed:trains
 │   └── src/
 │       ├── server.ts             bootstrap: config → DB connect → listen → graceful shutdown
 │       ├── app.ts                express assembly: json → correlation → /api/v1 → 404 → error handler

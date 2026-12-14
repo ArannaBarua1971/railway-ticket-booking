@@ -8,3 +8,9 @@
  *
  * PLACEHOLDER — created during the scaffolding phase; no business logic implemented yet.
  */
+
+import { Router } from "express";
+import trainController from "./train.controller";
+const TrainRouter=Router()
+
+TrainRouter.get('/train',trainController.getAllTrainDetails)

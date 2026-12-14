@@ -8,3 +8,17 @@
  *
  * PLACEHOLDER — created during the scaffolding phase; no business logic implemented yet.
  */
+
+import TrainService from "./train.service"
+import type { Request, Response } from "express";
+
+const getAllTrainDetails=async(req:Request,res:Response)=>{
+    const trains=await TrainService.loadTrains();
+
+    res.send({data:trains});
+}
+
+
+export default {
+    getAllTrainDetails
+}
