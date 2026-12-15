@@ -11,6 +11,7 @@
 
 import { Router } from "express";
 import trainController from "./train.controller";
-const TrainRouter=Router()
+export const TrainRouter=Router()
 
-TrainRouter.get('/train',trainController.getAllTrainDetails)
+TrainRouter.get('/all',trainController.getAllTrainDetails)
+

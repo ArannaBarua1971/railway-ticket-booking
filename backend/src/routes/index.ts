@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { bookingRoutes } from '../modules/bookings/booking.route';
+import { TrainRouter } from '../modules/trains/train.route';
 
 /**
  * API router — every module route is mounted here under /api/v1 (API-01 §1).
@@ -28,3 +29,4 @@ import { bookingRoutes } from '../modules/bookings/booking.route';
 */
 export const apiRouter = Router();
 apiRouter.use('/bookings', bookingRoutes);   // bookings — FR-BK-01…11, FR-BH-* · API-03 §2, API-05 §4
+apiRouter.use('/trains', TrainRouter);   // bookings — FR-BK-01…11, FR-BH-* · API-03 §2, API-05 §4
